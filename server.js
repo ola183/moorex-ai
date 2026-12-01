@@ -161,6 +161,18 @@ function cleanMessages(messages, memoryText) {
   return { systemText, clean };
 }
 
+function extractReplyText(result) {
+  if (!result || typeof result !== "object") return "";
+  return String(
+    result.answer ??
+      result.reply ??
+      result.text ??
+      result.content ??
+      result.message ??
+      ""
+  ).trim();
+}
+
 // Gemini chat: the model is chosen at request time from what Google currently offers (see morex-providers.js),
 // so a retired model name can never take the app down.
 function callGemini(messages, systemText) {
@@ -205,7 +217,7 @@ async function callGroq(messages, systemText) {
   }
   const reply = data.choices?.[0]?.message?.content?.trim();
   if (!reply) throw new Error("Groq returned no text");
-  return { reply, model, provider: "Groq" };
+  return { reply, answer: reply, model, provider: "Groq" };
 }
 
 app.post("/api/chat", async (req, res) => {
@@ -237,7 +249,16 @@ app.post("/api/chat", async (req, res) => {
   let primaryError;
   try {
     const result = await callGemini(clean, systemText);
-    return res.json({ ...result, fallbackUsed: false });
+    const replyText = extractReplyText(result);
+    if (!replyText) {
+      throw new Error("Gemini returned an empty reply");
+    }
+    return res.json({
+      ...result,
+      reply: replyText,
+      answer: replyText,
+      fallbackUsed: false,
+    });
   } catch (err) {
     primaryError = err;
     console.warn("MorexAI Gemini failed; attempting Groq fallback:", err.message);
@@ -245,8 +266,14 @@ app.post("/api/chat", async (req, res) => {
 
   try {
     const result = await callGroq(clean, systemText);
+    const replyText = extractReplyText(result);
+    if (!replyText) {
+      throw new Error("Groq returned an empty reply");
+    }
     return res.json({
       ...result,
+      reply: replyText,
+      answer: replyText,
       fallbackUsed: true,
       primaryIssue: "Gemini unavailable; Groq backup answered.",
     });
@@ -255,7 +282,7 @@ app.post("/api/chat", async (req, res) => {
     return res.status(503).json({
       error: "Gemini and Groq are currently unavailable. Please try again.",
       providers: {
-        gemini: primaryError.message,
+        gemini: primaryError ? primaryError.message : "Unknown Gemini error",
         groq: backupError.message,
       },
     });
